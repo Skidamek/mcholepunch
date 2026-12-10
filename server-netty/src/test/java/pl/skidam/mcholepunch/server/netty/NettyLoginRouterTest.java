@@ -34,6 +34,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
@@ -137,6 +138,15 @@ class NettyLoginRouterTest {
 			output.flush();
 			assertArrayEquals(status, replayed.poll(TIMEOUT_SECONDS, TimeUnit.SECONDS));
 		}
+	}
+
+	@Test
+	void letsMessagesFromEarlierDecodersPass() {
+		EmbeddedChannel channel = new EmbeddedChannel(new NettyLoginRouter(login -> Optional.empty()));
+		channel.writeInbound("proxy header");
+		assertEquals("proxy header", channel.readInbound());
+		assertTrue(channel.pipeline().get(NettyLoginRouter.class) != null, "the router keeps waiting for the client's first bytes");
+		channel.finishAndReleaseAll();
 	}
 
 	private Channel proxy(Function<NettyLoginRouter.Login, Optional<NettyLoginRouter.Target>> routing) throws InterruptedException {

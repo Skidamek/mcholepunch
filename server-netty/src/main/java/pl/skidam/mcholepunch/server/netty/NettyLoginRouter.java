@@ -99,7 +99,9 @@ public final class NettyLoginRouter extends ChannelInboundHandlerAdapter {
 	@Override
 	public void channelRead(ChannelHandlerContext ctx, Object msg) {
 		if (!(msg instanceof ByteBuf input)) {
-			replay(ctx, msg);
+			// A decoder ahead of the router (a PROXY protocol header, say) speaks before the client does.
+			if (routing) ReferenceCountUtil.release(msg);
+			else ctx.fireChannelRead(msg);
 			return;
 		}
 		pending.writeBytes(input);
@@ -109,7 +111,7 @@ public final class NettyLoginRouter extends ChannelInboundHandlerAdapter {
 		if (peek.status() == LoginPeek.Status.NEED_MORE) return;
 		Optional<Marker> marker = peek.status() == LoginPeek.Status.LOGIN ? HolepunchMarker.markerOf(peek.loginStart().profileId()) : Optional.empty();
 		if (marker.isEmpty()) {
-			replay(ctx, null);
+			replay(ctx);
 			return;
 		}
 		LoginCodec.Handshake handshake = peek.handshake();
@@ -123,7 +125,7 @@ public final class NettyLoginRouter extends ChannelInboundHandlerAdapter {
 			return;
 		}
 		if (target.isEmpty()) {
-			replay(ctx, null);
+			replay(ctx);
 			return;
 		}
 		routing = true;
@@ -141,7 +143,7 @@ public final class NettyLoginRouter extends ChannelInboundHandlerAdapter {
 		ctx.close();
 	}
 
-	private void replay(ChannelHandlerContext ctx, Object msg) {
+	private void replay(ChannelHandlerContext ctx) {
 		cancelFuse();
 		ByteBuf held = pending;
 		pending = null;
@@ -150,7 +152,6 @@ public final class NettyLoginRouter extends ChannelInboundHandlerAdapter {
 		} else {
 			held.release();
 		}
-		if (msg != null) ctx.fireChannelRead(msg);
 		ctx.pipeline().remove(this);
 	}
 

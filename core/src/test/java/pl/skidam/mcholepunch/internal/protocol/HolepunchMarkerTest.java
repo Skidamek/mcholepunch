@@ -1,6 +1,8 @@
 package pl.skidam.mcholepunch.internal.protocol;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -10,11 +12,15 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 
+import pl.skidam.mcholepunch.Marker;
+
 class HolepunchMarkerTest {
+	private static final Marker CUSTOM = Marker.derive("test:custom");
+
 	@Test
 	void roundTripsAndRetainsRfcBits() {
-		UUID uuid = HolepunchMarker.create(0, 123456);
-		Optional<HolepunchMarker> decoded = HolepunchMarker.decode(uuid);
+		UUID uuid = HolepunchMarker.create(Marker.DEFAULT, 0, 123456);
+		Optional<HolepunchMarker> decoded = HolepunchMarker.decode(Marker.DEFAULT, uuid);
 		assertTrue(decoded.isPresent());
 		assertEquals(1, decoded.get().protocolVersion());
 		assertEquals(123456, decoded.get().nonce());
@@ -24,34 +30,43 @@ class HolepunchMarkerTest {
 
 	@Test
 	void masksFixedPrefixWithNonce() {
-		UUID first = HolepunchMarker.create(0, 0);
-		UUID second = HolepunchMarker.create(0, 1);
-
-		assertNotEquals(first.getMostSignificantBits(), second.getMostSignificantBits());
+		assertNotEquals(HolepunchMarker.create(Marker.DEFAULT, 0, 0).getMostSignificantBits(), HolepunchMarker.create(Marker.DEFAULT, 0, 1).getMostSignificantBits());
 	}
 
 	@Test
 	void rejectsWrongMarker() {
-		assertTrue(HolepunchMarker.decode(UUID.randomUUID()).isEmpty());
+		assertTrue(HolepunchMarker.decode(Marker.DEFAULT, UUID.randomUUID()).isEmpty());
 	}
 
 	@Test
 	void rejectsFlagsItsOwnDecoderWouldReject() {
-		assertThrows(IllegalArgumentException.class, () -> HolepunchMarker.create(1, 0));
+		assertThrows(IllegalArgumentException.class, () -> HolepunchMarker.create(Marker.DEFAULT, 1, 0));
 		assertThrows(IllegalArgumentException.class, () -> new HolepunchMarker(1, 1, 0));
 	}
 
 	@Test
-	void roundTripsACustomConstantAndSeparatesDomains() {
-		byte[] custom = {(byte) 0xA5, 0x5A, (byte) 0xC3, 0x3C, (byte) 0x96, 0x69, (byte) 0x7E, (byte) 0x87, 0x11, (byte) 0xEE};
-		UUID uuid = HolepunchMarker.create(custom, 0, 999);
-		Optional<HolepunchMarker> decoded = HolepunchMarker.decode(custom, uuid);
-		assertTrue(decoded.isPresent());
-		assertEquals(999, decoded.get().nonce());
-		assertEquals(123456, HolepunchMarker.decode(HolepunchMarker.create(0, 123456)).orElseThrow().nonce(), "the built-in constant must keep working");
-
-		assertTrue(HolepunchMarker.decode(uuid).isEmpty(), "a custom-constant marker must not decode under the built-in constant");
-		assertTrue(HolepunchMarker.decode(custom, HolepunchMarker.create(0, 999)).isEmpty(), "a built-in-constant marker must not decode under the custom constant");
+	void separatesMarkers() {
+		UUID uuid = HolepunchMarker.create(CUSTOM, 0, 999);
+		assertEquals(999, HolepunchMarker.decode(CUSTOM, uuid).orElseThrow().nonce());
+		assertTrue(HolepunchMarker.decode(Marker.DEFAULT, uuid).isEmpty());
+		assertTrue(HolepunchMarker.decode(CUSTOM, HolepunchMarker.create(Marker.DEFAULT, 0, 999)).isEmpty());
 	}
 
+	@Test
+	void readsAndResealsTheMarker() {
+		UUID uuid = HolepunchMarker.create(CUSTOM, 0, 4242);
+		assertEquals(CUSTOM, HolepunchMarker.markerOf(uuid).orElseThrow());
+		UUID resealed = HolepunchMarker.reseal(uuid, Marker.DEFAULT).orElseThrow();
+		assertEquals(HolepunchMarker.create(Marker.DEFAULT, 0, 4242), resealed, "a reseal keeps the nonce");
+		assertEquals(Marker.DEFAULT, HolepunchMarker.markerOf(resealed).orElseThrow());
+		assertTrue(HolepunchMarker.reseal(new UUID(0, 0), Marker.DEFAULT).isEmpty());
+	}
+
+	@Test
+	void claimProofIsBoundToTheProfileId() {
+		UUID uuid = HolepunchMarker.create(Marker.DEFAULT, 0, 1);
+		assertEquals(HolepunchMarker.CLAIM_PROOF_BYTES, HolepunchMarker.claimProof(uuid).length);
+		assertArrayEquals(HolepunchMarker.claimProof(uuid), HolepunchMarker.claimProof(uuid));
+		assertFalse(java.util.Arrays.equals(HolepunchMarker.claimProof(uuid), HolepunchMarker.claimProof(HolepunchMarker.create(Marker.DEFAULT, 0, 2))));
+	}
 }

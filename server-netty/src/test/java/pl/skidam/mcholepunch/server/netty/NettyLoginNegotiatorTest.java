@@ -24,8 +24,10 @@ import io.netty.channel.ChannelPromise;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.util.ReferenceCountUtil;
 
+import pl.skidam.mcholepunch.Marker;
 import pl.skidam.mcholepunch.internal.crypto.CipherStreamState;
 import pl.skidam.mcholepunch.internal.crypto.MinecraftCrypt;
+import pl.skidam.mcholepunch.internal.protocol.HolepunchMarker;
 import pl.skidam.mcholepunch.internal.protocol.LoginCodec;
 import pl.skidam.mcholepunch.internal.protocol.MinecraftFrameReader;
 import pl.skidam.mcholepunch.internal.protocol.TakeoverQuery;
@@ -42,7 +44,7 @@ class NettyLoginNegotiatorTest {
 			channel0.pipeline().addLast("application", new ChannelInboundHandlerAdapter());
 			installed.set(true);
 		})) {
-			NettyLoginNegotiator negotiator = new NettyLoginNegotiator(channel, keyPair, registration);
+			NettyLoginNegotiator negotiator = new NettyLoginNegotiator(channel, keyPair, registration, HolepunchMarker.random(Marker.DEFAULT), true);
 
 			negotiator.start();
 			assertVanillaHandlersGone(channel);
@@ -100,7 +102,7 @@ class NettyLoginNegotiatorTest {
 		EmbeddedChannel channel = vanillaPipeline();
 		AtomicBoolean installed = new AtomicBoolean();
 		try (NettyChannelRegistry.Registration registration = NettyChannelRegistry.register(1024, (channel0, connection) -> installed.set(true))) {
-			NettyLoginNegotiator negotiator = new NettyLoginNegotiator(channel, keyPair(), registration);
+			NettyLoginNegotiator negotiator = new NettyLoginNegotiator(channel, keyPair(), registration, HolepunchMarker.random(Marker.DEFAULT), true);
 
 			negotiator.start();
 			ByteBuf request = channel.readOutbound();
@@ -120,7 +122,7 @@ class NettyLoginNegotiatorTest {
 		KeyPair keyPair = keyPair();
 		AtomicBoolean installed = new AtomicBoolean();
 		try (NettyChannelRegistry.Registration registration = NettyChannelRegistry.register(1024, (channel0, connection) -> installed.set(true))) {
-			NettyLoginNegotiator negotiator = new NettyLoginNegotiator(channel, keyPair, registration);
+			NettyLoginNegotiator negotiator = new NettyLoginNegotiator(channel, keyPair, registration, HolepunchMarker.random(Marker.DEFAULT), true);
 
 			negotiator.start();
 			ByteBuf framedRequest = channel.readOutbound();

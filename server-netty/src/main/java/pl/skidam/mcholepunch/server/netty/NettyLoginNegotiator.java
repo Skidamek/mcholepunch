@@ -6,6 +6,7 @@ import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -22,6 +23,7 @@ import io.netty.util.ReferenceCountUtil;
 import pl.skidam.mcholepunch.HolepunchFailure;
 import pl.skidam.mcholepunch.internal.DebugLog;
 import pl.skidam.mcholepunch.internal.crypto.MinecraftCrypt;
+import pl.skidam.mcholepunch.internal.protocol.HolepunchMarker;
 import pl.skidam.mcholepunch.internal.protocol.LoginCodec;
 import pl.skidam.mcholepunch.internal.protocol.TransportFrame;
 import pl.skidam.mcholepunch.server.netty.NettyChannelRegistry.Registration;
@@ -40,8 +42,6 @@ public final class NettyLoginNegotiator {
 	 * read for the whole response window.
 	 */
 	private static final int NEGOTIATION_MAX_FRAME_BYTES = 64 * 1024;
-	/** The challenge mirrors vanilla's login verify token, which is four bytes. */
-	private static final int CHALLENGE_BYTES = 4;
 
 	private static final String RESPONSE_HANDLER_NAME = "mcholepunch-response-handler";
 	public static final String CIPHER_ENCODER_NAME = "mcholepunch-cipher-encoder";
@@ -57,25 +57,18 @@ public final class NettyLoginNegotiator {
 	private ScheduledFuture<?> responseTimeoutFuture;
 	private NettyHolepunchConnection connection;
 
-	public NettyLoginNegotiator(Channel channel, KeyPair keyPair, Registration registration) {
-		this(channel, keyPair, registration, true, DEFAULT_RESPONSE_TIMEOUT);
+	/** {@code markerId} is the claimed login's profile id; the challenge is derived from it so a relay can tell a claim apart. */
+	public NettyLoginNegotiator(Channel channel, KeyPair keyPair, Registration registration, UUID markerId, boolean shouldAuthenticate) {
+		this(channel, keyPair, registration, markerId, shouldAuthenticate, DEFAULT_RESPONSE_TIMEOUT);
 	}
 
-	public NettyLoginNegotiator(Channel channel, KeyPair keyPair, Registration registration, boolean shouldAuthenticate) {
-		this(channel, keyPair, registration, shouldAuthenticate, DEFAULT_RESPONSE_TIMEOUT);
-	}
-
-	NettyLoginNegotiator(Channel channel, KeyPair keyPair, Registration registration, Duration responseTimeout) {
-		this(channel, keyPair, registration, true, responseTimeout);
-	}
-
-	NettyLoginNegotiator(Channel channel, KeyPair keyPair, Registration registration, boolean shouldAuthenticate, Duration responseTimeout) {
+	NettyLoginNegotiator(Channel channel, KeyPair keyPair, Registration registration, UUID markerId, boolean shouldAuthenticate, Duration responseTimeout) {
 		this.channel = Objects.requireNonNull(channel, "channel");
 		this.keyPair = Objects.requireNonNull(keyPair, "keyPair");
 		this.registration = Objects.requireNonNull(registration, "registration");
 		this.shouldAuthenticate = shouldAuthenticate;
 		this.responseTimeout = requirePositive(responseTimeout, "responseTimeout");
-		this.challenge = MinecraftCrypt.randomBytes(CHALLENGE_BYTES);
+		this.challenge = HolepunchMarker.claimProof(Objects.requireNonNull(markerId, "markerId"));
 	}
 
 	public void start() {

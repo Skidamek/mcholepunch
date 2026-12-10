@@ -2,7 +2,6 @@ package pl.skidam.mcholepunch.server.netty;
 
 import java.security.KeyPair;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -12,6 +11,7 @@ import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelPipeline;
 import io.netty.util.ReferenceCountUtil;
 
+import pl.skidam.mcholepunch.Marker;
 import pl.skidam.mcholepunch.internal.DebugLog;
 import pl.skidam.mcholepunch.internal.protocol.HolepunchMarker;
 import pl.skidam.mcholepunch.internal.protocol.LoginCodec;
@@ -28,45 +28,32 @@ public final class NettyLoginClaimHandler extends ChannelInboundHandlerAdapter {
 	private static final String HANDLER_NAME = "mcholepunch-login-claim";
 
 	private final KeyPair keyPair;
-	private final byte[] markerConstant;
+	private final Marker marker;
 	private final boolean shouldAuthenticate;
 	private ByteBuf handshake;
 	private ScheduledFuture<?> heldHandshakeExpiry;
 
 	/** Installs the claim handler after the vanilla frame decoder, before vanilla can own the login. */
 	public static void install(ChannelPipeline pipeline, KeyPair keyPair) {
-		pipeline.addAfter(VANILLA_INBOUND_ANCHOR, HANDLER_NAME, new NettyLoginClaimHandler(keyPair));
+		install(pipeline, keyPair, Marker.DEFAULT, true);
 	}
 
 	/**
-	 * Installs the claim handler for a deployment that replaces the built-in 80-bit marker
-	 * constant; the client must be configured with the same value or its logins are replayed to
-	 * vanilla instead of claimed.
+	 * Installs the claim handler for logins sealed under {@code marker}, mirroring the server's
+	 * {@code shouldAuthenticate} flag in the Encryption Request so claimed logins match the
+	 * server's online-mode wire shape.
 	 */
-	public static void install(ChannelPipeline pipeline, KeyPair keyPair, byte[] markerConstant) {
-		pipeline.addAfter(VANILLA_INBOUND_ANCHOR, HANDLER_NAME, new NettyLoginClaimHandler(keyPair, markerConstant));
-	}
-
-	/**
-	 * Installs the claim handler with a custom 80-bit marker constant and the server's
-	 * {@code shouldAuthenticate} flag for the Encryption Request packet, so claimed logins match
-	 * the server's online-mode wire shape.
-	 */
-	public static void install(ChannelPipeline pipeline, KeyPair keyPair, byte[] markerConstant, boolean shouldAuthenticate) {
-		pipeline.addAfter(VANILLA_INBOUND_ANCHOR, HANDLER_NAME, new NettyLoginClaimHandler(keyPair, markerConstant, shouldAuthenticate));
+	public static void install(ChannelPipeline pipeline, KeyPair keyPair, Marker marker, boolean shouldAuthenticate) {
+		pipeline.addAfter(VANILLA_INBOUND_ANCHOR, HANDLER_NAME, new NettyLoginClaimHandler(keyPair, marker, shouldAuthenticate));
 	}
 
 	public NettyLoginClaimHandler(KeyPair keyPair) {
-		this(keyPair, HolepunchMarker.defaultMarkerConstant(), true);
+		this(keyPair, Marker.DEFAULT, true);
 	}
 
-	public NettyLoginClaimHandler(KeyPair keyPair, byte[] markerConstant) {
-		this(keyPair, markerConstant, true);
-	}
-
-	public NettyLoginClaimHandler(KeyPair keyPair, byte[] markerConstant, boolean shouldAuthenticate) {
+	public NettyLoginClaimHandler(KeyPair keyPair, Marker marker, boolean shouldAuthenticate) {
 		this.keyPair = Objects.requireNonNull(keyPair, "keyPair");
-		this.markerConstant = HolepunchMarker.requireMarkerConstant(markerConstant);
+		this.marker = Objects.requireNonNull(marker, "marker");
 		this.shouldAuthenticate = shouldAuthenticate;
 	}
 
@@ -95,8 +82,7 @@ public final class NettyLoginClaimHandler extends ChannelInboundHandlerAdapter {
 
 		NettyChannelRegistry.Registration registration = NettyChannelRegistry.current();
 		LoginCodec.LoginStart loginStart = readLoginStart(frame);
-		Optional<HolepunchMarker> marker = loginStart == null ? Optional.empty() : markerOf(loginStart);
-		if (registration == null || marker.isEmpty()) {
+		if (registration == null || loginStart == null || HolepunchMarker.decode(marker, loginStart.profileId()).isEmpty()) {
 			replayAndRemove(ctx, frame);
 			return;
 		}
@@ -105,7 +91,7 @@ public final class NettyLoginClaimHandler extends ChannelInboundHandlerAdapter {
 		releaseHeld();
 		ctx.pipeline().remove(this);
 		DebugLog.log("login takeover", 0, "marker accepted name=%s remote=%s", loginStart.username(), ctx.channel().remoteAddress());
-		new NettyLoginNegotiator(ctx.channel(), keyPair, registration, shouldAuthenticate).start();
+		new NettyLoginNegotiator(ctx.channel(), keyPair, registration, loginStart.profileId(), shouldAuthenticate).start();
 	}
 
 	@Override
@@ -165,9 +151,5 @@ public final class NettyLoginClaimHandler extends ChannelInboundHandlerAdapter {
 		} catch (Exception exception) {
 			return null;
 		}
-	}
-
-	private Optional<HolepunchMarker> markerOf(LoginCodec.LoginStart loginStart) {
-		return HolepunchMarker.decode(markerConstant, loginStart.profileId());
 	}
 }

@@ -2,12 +2,10 @@ package pl.skidam.mcholepunch;
 
 import java.time.Duration;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
 
 import pl.skidam.mcholepunch.internal.Usernames;
-import pl.skidam.mcholepunch.internal.protocol.HolepunchMarker;
 import pl.skidam.mcholepunch.internal.protocol.TransportFrame;
 
 public final class HolepunchOptions {
@@ -30,7 +28,7 @@ public final class HolepunchOptions {
 	private final Duration connectTimeout;
 	private final Duration negotiationTimeout;
 	private final Executor callbackExecutor;
-	private final byte[] markerConstant;
+	private final Marker marker;
 	private final int maximumFrameBytes;
 
 	private HolepunchOptions(Builder builder) {
@@ -39,7 +37,7 @@ public final class HolepunchOptions {
 		connectTimeout = builder.connectTimeout;
 		negotiationTimeout = builder.negotiationTimeout;
 		callbackExecutor = builder.callbackExecutor;
-		markerConstant = builder.markerConstant;
+		marker = builder.marker;
 		maximumFrameBytes = builder.maximumFrameBytes;
 	}
 
@@ -68,12 +66,11 @@ public final class HolepunchOptions {
 	}
 
 	/**
-	 * The 80-bit marker constant this client packs into its marker UUID, when the caller replaces
-	 * the built-in one; empty when the built-in constant is used. Both ends of a deployment must
-	 * supply the same value or the server replays the login to vanilla.
+	 * The marker this client seals its login under. The server, or the relay in front of it, must
+	 * know the same marker or the login is replayed to vanilla.
 	 */
-	public Optional<byte[]> markerConstant() {
-		return markerConstant == null ? Optional.empty() : Optional.of(markerConstant.clone());
+	public Marker marker() {
+		return marker;
 	}
 
 	/**
@@ -92,7 +89,7 @@ public final class HolepunchOptions {
 		private Duration connectTimeout = DEFAULT_CONNECT_TIMEOUT;
 		private Duration negotiationTimeout = DEFAULT_NEGOTIATION_TIMEOUT;
 		private Executor callbackExecutor = ForkJoinPool.commonPool();
-		private byte[] markerConstant;
+		private Marker marker = Marker.DEFAULT;
 		private int maximumFrameBytes = DEFAULT_MAXIMUM_FRAME_BYTES;
 
 		public Builder username(String username) {
@@ -120,13 +117,8 @@ public final class HolepunchOptions {
 			return this;
 		}
 
-		/**
-		 * Replaces the built-in 80-bit marker constant, so a deployment's logins are only claimed by
-		 * servers installed with the same value. The value is not a secret: it decides routing, and
-		 * anyone who reads it can still build a decodable marker.
-		 */
-		public Builder markerConstant(byte[] constant) {
-			markerConstant = HolepunchMarker.requireMarkerConstant(constant);
+		public Builder marker(Marker marker) {
+			this.marker = Objects.requireNonNull(marker, "marker");
 			return this;
 		}
 

@@ -1,5 +1,6 @@
 package pl.skidam.mcholepunch.internal.protocol;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -8,13 +9,14 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
+import pl.skidam.mcholepunch.Marker;
+
 public record HolepunchMarker(int protocolVersion, int flags, int nonce) {
 	public static final int CURRENT_PROTOCOL_VERSION = 1;
 	public static final int SUPPORTED_FLAGS = 0;
-	/** The marker constant is the fixed 80-bit prefix a marker UUID must decode against. */
-	public static final int MARKER_CONSTANT_BYTES = 10;
+	public static final int CLAIM_PROOF_BYTES = 4;
 	private static final byte[] MASK_DOMAIN = "mcholepunch:uuid-mask".getBytes(StandardCharsets.UTF_8);
-	private static final byte[] DEFAULT_MARKER_CONSTANT = markerHash();
+	private static final byte[] CLAIM_DOMAIN = "mcholepunch:claim".getBytes(StandardCharsets.UTF_8);
 	private static final int[] PAYLOAD_BIT_POSITIONS = payloadBitPositions();
 
 	public HolepunchMarker {
@@ -34,18 +36,18 @@ public record HolepunchMarker(int protocolVersion, int flags, int nonce) {
 		}
 	}
 
-	public static UUID create(int flags, int nonce) {
-		return create(DEFAULT_MARKER_CONSTANT, flags, nonce);
+	public static UUID random(Marker marker) {
+		return create(marker, 0, ThreadLocalRandom.current().nextInt(1 << 26));
 	}
 
 	/**
-	 * Builds a marker UUID under the supplied 80-bit constant. Two ends only recognize each other's
-	 * logins when they share the constant, which is how one deployment keeps another integration's
-	 * clients from claiming into its server; the constant is a routing key, not a secret.
+	 * Builds a marker UUID under the supplied marker. Two ends only recognize each other's logins
+	 * when they share the marker, which is how one deployment keeps another integration's clients
+	 * from claiming into its server.
 	 */
-	public static UUID create(byte[] markerConstant, int flags, int nonce) {
-		byte[] constant = requireMarkerConstant(markerConstant);
-		HolepunchMarker marker = new HolepunchMarker(CURRENT_PROTOCOL_VERSION, flags, nonce);
+	public static UUID create(Marker marker, int flags, int nonce) {
+		byte[] constant = marker.bytes();
+		HolepunchMarker fields = new HolepunchMarker(CURRENT_PROTOCOL_VERSION, flags, nonce);
 		byte[] mask = nonceMask(nonce);
 		long most = 0;
 		long least = 0;
@@ -53,7 +55,7 @@ public record HolepunchMarker(int protocolVersion, int flags, int nonce) {
 		// below then stamp those two in place, so encode and decode share one layout definition.
 		for (int index = 0; index < PAYLOAD_BIT_POSITIONS.length; index++) {
 			int bit = PAYLOAD_BIT_POSITIONS[index];
-			if (!payloadBit(constant, marker, mask, index)) {
+			if (!payloadBit(constant, fields, mask, index)) {
 				continue;
 			}
 			if (bit >= 64) {
@@ -67,53 +69,65 @@ public record HolepunchMarker(int protocolVersion, int flags, int nonce) {
 		return new UUID(most, least);
 	}
 
-	public static UUID random(int flags) {
-		return create(flags, ThreadLocalRandom.current().nextInt(1 << 26));
+	public static Optional<HolepunchMarker> decode(Marker marker, UUID uuid) {
+		boolean[] payload = unmask(uuid);
+		if (payload == null) return Optional.empty();
+		byte[] constant = marker.bytes();
+		for (int index = 0; index < 80; index++) {
+			if (payload[index] != bit(constant, index)) {
+				return Optional.empty();
+			}
+		}
+		return Optional.of(new HolepunchMarker(byteValue(payload, 80), byteValue(payload, 88), intValue(payload, 96, 26)));
 	}
 
-	public static Optional<HolepunchMarker> decode(UUID uuid) {
-		return decode(DEFAULT_MARKER_CONSTANT, uuid);
+	/** The marker a UUID is sealed under, whatever it is; empty when the UUID is no marker this build speaks. */
+	public static Optional<Marker> markerOf(UUID uuid) {
+		boolean[] payload = unmask(uuid);
+		if (payload == null) return Optional.empty();
+		byte[] constant = new byte[Marker.BYTES];
+		for (int index = 0; index < 80; index++) {
+			if (payload[index]) constant[index / 8] |= (byte) (0x80 >>> (index % 8));
+		}
+		return Optional.of(Marker.of(constant));
 	}
 
-	public static Optional<HolepunchMarker> decode(byte[] markerConstant, UUID uuid) {
-		byte[] constant = requireMarkerConstant(markerConstant);
+	/** Re-seals a marker UUID under another marker, keeping its flags and nonce. */
+	public static Optional<UUID> reseal(UUID uuid, Marker target) {
+		boolean[] payload = unmask(uuid);
+		if (payload == null) return Optional.empty();
+		return Optional.of(create(target, byteValue(payload, 88), intValue(payload, 96, 26)));
+	}
+
+	/**
+	 * The verify token a claiming server sends for a marker login. A relay that forwarded the login
+	 * checks it before passing the client's bytes on, so a server that did not claim the login
+	 * (vanilla answers with a random token or no encryption at all) never gets them.
+	 */
+	public static byte[] claimProof(UUID uuid) {
+		MessageDigest digest = sha256();
+		digest.update(CLAIM_DOMAIN);
+		digest.update(ByteBuffer.allocate(16).putLong(uuid.getMostSignificantBits()).putLong(uuid.getLeastSignificantBits()).array());
+		return Arrays.copyOf(digest.digest(), CLAIM_PROOF_BYTES);
+	}
+
+	private static boolean[] unmask(UUID uuid) {
 		if (uuid == null || uuid.version() != 4 || uuid.variant() != 2) {
-			return Optional.empty();
+			return null;
 		}
 		boolean[] payload = new boolean[122];
 		for (int index = 0; index < PAYLOAD_BIT_POSITIONS.length; index++) {
 			int bit = PAYLOAD_BIT_POSITIONS[index];
 			payload[index] = bit >= 64 ? ((uuid.getMostSignificantBits() >>> (bit - 64)) & 1L) != 0 : ((uuid.getLeastSignificantBits() >>> bit) & 1L) != 0;
 		}
-		int nonce = intValue(payload, 96, 26);
-		byte[] mask = nonceMask(nonce);
+		byte[] mask = nonceMask(intValue(payload, 96, 26));
 		for (int index = 0; index < 96; index++) {
 			payload[index] ^= bit(mask, index);
 		}
-		for (int index = 0; index < 80; index++) {
-			if (payload[index] != bit(constant, index)) {
-				return Optional.empty();
-			}
+		if (byteValue(payload, 80) != CURRENT_PROTOCOL_VERSION || (byteValue(payload, 88) & ~SUPPORTED_FLAGS) != 0) {
+			return null;
 		}
-		int protocolVersion = byteValue(payload, 80);
-		int flags = byteValue(payload, 88);
-		if (protocolVersion != CURRENT_PROTOCOL_VERSION || (flags & ~SUPPORTED_FLAGS) != 0) {
-			return Optional.empty();
-		}
-		return Optional.of(new HolepunchMarker(protocolVersion, flags, nonce));
-	}
-
-	/** Validates a caller-supplied constant and returns a defensive copy. */
-	public static byte[] requireMarkerConstant(byte[] constant) {
-		if (constant == null || constant.length != MARKER_CONSTANT_BYTES) {
-			throw new IllegalArgumentException("the marker constant must be exactly " + MARKER_CONSTANT_BYTES + " bytes (80 bits)");
-		}
-		return constant.clone();
-	}
-
-	/** The constant this build recognizes when no caller supplies one. */
-	public static byte[] defaultMarkerConstant() {
-		return DEFAULT_MARKER_CONSTANT.clone();
+		return payload;
 	}
 
 	private static boolean payloadBit(byte[] constant, HolepunchMarker marker, byte[] mask, int index) {
@@ -170,10 +184,6 @@ public record HolepunchMarker(int protocolVersion, int flags, int nonce) {
 		digest.update((byte) (nonce >>> 8));
 		digest.update((byte) nonce);
 		return digest.digest();
-	}
-
-	private static byte[] markerHash() {
-		return Arrays.copyOf(sha256().digest("mcholepunch:marker-hash".getBytes(StandardCharsets.UTF_8)), 10);
 	}
 
 	private static MessageDigest sha256() {

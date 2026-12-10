@@ -5,7 +5,6 @@ import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
 import java.security.PublicKey;
 import java.util.UUID;
-import java.util.concurrent.ThreadLocalRandom;
 
 import pl.skidam.mcholepunch.HolepunchFailure;
 import pl.skidam.mcholepunch.HolepunchOptions;
@@ -25,8 +24,7 @@ final class ClientNegotiation {
 	static Result negotiate(long debugId, SocketChannel channel, HolepunchRequest request, HolepunchRoute address) throws Exception {
 		HolepunchOptions options = request.options();
 		String username = Usernames.usernameOrDefault(options);
-		byte[] markerConstant = options.markerConstant().orElseGet(HolepunchMarker::defaultMarkerConstant);
-		UUID marker = HolepunchMarker.create(markerConstant, 0, ThreadLocalRandom.current().nextInt(1 << 26));
+		UUID marker = HolepunchMarker.random(options.marker());
 		ByteBuffer handshake = LoginCodec.handshake(request.protocolVersion(), address.handshakeHost() + options.handshakeHostSuffix(), address.handshakePort());
 		DebugLog.log("CLIENT", debugId, "send handshake %s", DebugLog.preview(handshake));
 		NioHolepunchConnection.writeFully(channel, handshake);

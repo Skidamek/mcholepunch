@@ -37,6 +37,7 @@ import pl.skidam.mcholepunch.HolepunchFailure;
 import pl.skidam.mcholepunch.HolepunchHandler;
 import pl.skidam.mcholepunch.HolepunchOptions;
 import pl.skidam.mcholepunch.HolepunchRoute;
+import pl.skidam.mcholepunch.Marker;
 import pl.skidam.mcholepunch.internal.HolepunchRequest;
 import pl.skidam.mcholepunch.internal.crypto.MinecraftCrypt;
 import pl.skidam.mcholepunch.internal.crypto.TransportEncryption;
@@ -408,7 +409,7 @@ class NioHolepunchConnectionEndToEndTest {
 			ByteBuffer handshake = nextLoginFrame(channel, loginReader);
 			assertTrue(LoginCodec.isLoginIntention(handshake));
 			ByteBuffer loginStart = nextLoginFrame(channel, loginReader);
-			assertTrue(HolepunchMarker.decode(LoginCodec.readLoginStart(loginStart).profileId()).isPresent());
+			assertTrue(HolepunchMarker.decode(Marker.DEFAULT, LoginCodec.readLoginStart(loginStart).profileId()).isPresent());
 
 			ByteBuffer request = LoginCodec.encryptionRequestPacket(keyPair.getPublic().getEncoded(), challenge, false);
 			byte[] requestBytes = new byte[request.remaining()];

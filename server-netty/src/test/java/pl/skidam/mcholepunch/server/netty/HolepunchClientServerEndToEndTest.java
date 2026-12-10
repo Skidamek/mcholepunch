@@ -39,6 +39,7 @@ import pl.skidam.mcholepunch.HolepunchFailure;
 import pl.skidam.mcholepunch.HolepunchHandler;
 import pl.skidam.mcholepunch.HolepunchOptions;
 import pl.skidam.mcholepunch.HolepunchRoute;
+import pl.skidam.mcholepunch.Marker;
 import pl.skidam.mcholepunch.internal.HolepunchRequest;
 import pl.skidam.mcholepunch.internal.client.NioHolepunchClient;
 
@@ -48,14 +49,14 @@ import pl.skidam.mcholepunch.internal.client.NioHolepunchClient;
  */
 class HolepunchClientServerEndToEndTest {
 	private static final int TEST_TIMEOUT_SECONDS = 15;
-	private static final byte[] MARKER_CONSTANT = {(byte) 0xA5, 0x5A, (byte) 0xC3, 0x3C, (byte) 0x96, 0x69, (byte) 0x7E, (byte) 0x87, 0x11, (byte) 0xEE};
+	private static final Marker MARKER_CONSTANT = Marker.of(new byte[]{(byte) 0xA5, 0x5A, (byte) 0xC3, 0x3C, (byte) 0x96, 0x69, (byte) 0x7E, (byte) 0x87, 0x11, (byte) 0xEE});
 
 	private EventLoopGroup group;
 	private Channel listener;
 	private KeyPair keyPair;
 	private NettyChannelRegistry.Registration registration;
 	/** Null installs the claim handler on the built-in marker constant; the accept thread reads it. */
-	private volatile byte[] markerConstant = MARKER_CONSTANT;
+	private volatile Marker markerConstant = MARKER_CONSTANT;
 	private final List<String> serverReceived = Collections.synchronizedList(new ArrayList<>());
 	private final List<String> clientReceived = new ArrayList<>();
 	private final CountDownLatch serverOpen = new CountDownLatch(1);
@@ -81,7 +82,7 @@ class HolepunchClientServerEndToEndTest {
 				if (markerConstant == null) {
 					NettyLoginClaimHandler.install(channel.pipeline(), keyPair);
 				} else {
-					NettyLoginClaimHandler.install(channel.pipeline(), keyPair, markerConstant);
+					NettyLoginClaimHandler.install(channel.pipeline(), keyPair, markerConstant, true);
 				}
 			}
 		}).bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0)).sync().channel();
@@ -122,11 +123,11 @@ class HolepunchClientServerEndToEndTest {
 		runConversation(MARKER_CONSTANT);
 	}
 
-	private void runConversation(byte[] conversationConstant) throws Exception {
+	private void runConversation(Marker conversationConstant) throws Exception {
 		markerConstant = conversationConstant;
 		HolepunchOptions.Builder options = HolepunchOptions.builder();
 		if (conversationConstant != null) {
-			options.markerConstant(conversationConstant);
+			options.marker(conversationConstant);
 		}
 		HolepunchHandler handler = new HolepunchHandler() {
 			@Override

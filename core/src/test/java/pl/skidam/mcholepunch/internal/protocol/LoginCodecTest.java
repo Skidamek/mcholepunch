@@ -16,6 +16,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 import pl.skidam.mcholepunch.HolepunchOptions;
+import pl.skidam.mcholepunch.Marker;
 
 class LoginCodecTest {
 	@Test
@@ -47,13 +48,13 @@ class LoginCodecTest {
 
 	@Test
 	void loginStartIsAlwaysNameFollowedByProfileId() throws IOException {
-		UUID marker = HolepunchMarker.create(0, 99);
+		UUID marker = HolepunchMarker.create(Marker.DEFAULT, 0, 99);
 		ByteBuffer packet = new MinecraftFrameReader(4096).feed(LoginCodec.loginStart("Player", marker)).get(0);
 		assertEquals(0, VarInts.read(packet));
 		assertEquals("Player", LoginCodec.readString(packet));
 		UUID profileId = new UUID(packet.getLong(), packet.getLong());
 		assertEquals(marker, profileId);
-		assertTrue(HolepunchMarker.decode(profileId).isPresent());
+		assertTrue(HolepunchMarker.decode(Marker.DEFAULT, profileId).isPresent());
 		assertFalse(packet.hasRemaining());
 	}
 

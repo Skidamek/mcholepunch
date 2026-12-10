@@ -23,6 +23,7 @@ import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.channel.embedded.EmbeddedChannel;
 
+import pl.skidam.mcholepunch.Marker;
 import pl.skidam.mcholepunch.internal.protocol.HolepunchMarker;
 import pl.skidam.mcholepunch.internal.protocol.LoginCodec;
 import pl.skidam.mcholepunch.internal.protocol.MinecraftFrameReader;
@@ -33,7 +34,7 @@ import pl.skidam.mcholepunch.internal.protocol.VarInts;
  * is replayed untouched, and a withheld handshake cannot pin the channel past its expiry.
  */
 class NettyLoginClaimHandlerTest {
-	private static final byte[] MARKER_CONSTANT = {(byte) 0xA5, 0x5A, (byte) 0xC3, 0x3C, (byte) 0x96, 0x69, (byte) 0x7E, (byte) 0x87, 0x11, (byte) 0xEE};
+	private static final Marker MARKER_CONSTANT = Marker.of(new byte[]{(byte) 0xA5, 0x5A, (byte) 0xC3, 0x3C, (byte) 0x96, 0x69, (byte) 0x7E, (byte) 0x87, 0x11, (byte) 0xEE});
 
 	@Test
 	void replaysLoginsThatCarryNoClaimableMarker() throws Exception {
@@ -86,7 +87,7 @@ class NettyLoginClaimHandlerTest {
 		EmbeddedChannel unregistered = claimChannel(null);
 		List<byte[]> unregisteredForwarded = forwardToRecorder(unregistered);
 		unregistered.writeInbound(Unpooled.wrappedBuffer(inbound(LoginCodec.handshake(763, "server.test", 25565))));
-		unregistered.writeInbound(Unpooled.wrappedBuffer(inbound(LoginCodec.loginStart("Steve", HolepunchMarker.create(0, 777)))));
+		unregistered.writeInbound(Unpooled.wrappedBuffer(inbound(LoginCodec.loginStart("Steve", HolepunchMarker.create(Marker.DEFAULT, 0, 777)))));
 		assertEquals(2, unregisteredForwarded.size(), "a valid marker without a registration must be replayed");
 		assertNull(unregistered.readOutbound());
 		unregistered.finishAndReleaseAll();
@@ -123,7 +124,7 @@ class NettyLoginClaimHandlerTest {
 			EmbeddedChannel foreign = claimChannel(MARKER_CONSTANT);
 			List<byte[]> forwarded = forwardToRecorder(foreign);
 			foreign.writeInbound(Unpooled.wrappedBuffer(inbound(LoginCodec.handshake(763, "server.test", 25565))));
-			foreign.writeInbound(Unpooled.wrappedBuffer(inbound(LoginCodec.loginStart("Eve", HolepunchMarker.create(0, 777)))));
+			foreign.writeInbound(Unpooled.wrappedBuffer(inbound(LoginCodec.loginStart("Eve", HolepunchMarker.create(Marker.DEFAULT, 0, 777)))));
 			assertEquals(2, forwarded.size(), "a marker from another deployment must be replayed");
 			foreign.finishAndReleaseAll();
 		} finally {
@@ -131,7 +132,7 @@ class NettyLoginClaimHandlerTest {
 		}
 	}
 
-	private static EmbeddedChannel claimChannel(byte[] markerConstant) throws Exception {
+	private static EmbeddedChannel claimChannel(Marker markerConstant) throws Exception {
 		EmbeddedChannel channel = new EmbeddedChannel();
 		// The claim handler installs itself after the vanilla inbound frame decoder, whose pipeline
 		// name it anchors on; a passthrough stands in for that decoder here.
@@ -139,7 +140,7 @@ class NettyLoginClaimHandlerTest {
 		if (markerConstant == null) {
 			NettyLoginClaimHandler.install(channel.pipeline(), keyPair());
 		} else {
-			NettyLoginClaimHandler.install(channel.pipeline(), keyPair(), markerConstant);
+			NettyLoginClaimHandler.install(channel.pipeline(), keyPair(), markerConstant, true);
 		}
 		return channel;
 	}

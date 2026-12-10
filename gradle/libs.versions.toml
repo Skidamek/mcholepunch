@@ -1,6 +1,8 @@
 [versions]
 spotless = "8.8.0"
-netty = "4.1.121.Final"
+# Main compiles against the oldest Netty AutoModpack runs on (Minecraft 1.18.2); tests run on a newer one.
+netty = "4.1.68.Final"
+netty-test = "4.1.121.Final"
 junit = "5.12.2"
 log4j = "2.26.1"
 
@@ -8,6 +10,8 @@ log4j = "2.26.1"
 netty-buffer = { module = "io.netty:netty-buffer", version.ref = "netty" }
 netty-codec = { module = "io.netty:netty-codec", version.ref = "netty" }
 netty-transport = { module = "io.netty:netty-transport", version.ref = "netty" }
+netty-transport-test = { module = "io.netty:netty-transport", version.ref = "netty-test" }
+netty-codec-test = { module = "io.netty:netty-codec", version.ref = "netty-test" }
 log4j-api = { module = "org.apache.logging.log4j:log4j-api", version.ref = "log4j" }
 log4j-core = { module = "org.apache.logging.log4j:log4j-core", version.ref = "log4j" }
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }

@@ -13,6 +13,8 @@ dependencies {
 	api(libs.netty.transport)
 	api(libs.netty.buffer)
 	api(libs.netty.codec)
+	testImplementation(libs.netty.transport.test)
+	testImplementation(libs.netty.codec.test)
 	testRuntimeOnly(libs.log4j.core)
 	testImplementation(platform(libs.junit.bom))
 	testImplementation(libs.junit.jupiter.api)

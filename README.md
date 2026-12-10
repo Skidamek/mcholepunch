@@ -31,8 +31,8 @@ repositories {
 }
 
 dependencies {
-	implementation("pl.skidam:mcholepunch-core:0.1.0")
-	implementation("pl.skidam:mcholepunch-server-netty:0.1.0")
+	implementation("pl.skidam:mcholepunch-core:0.2.0")
+	implementation("pl.skidam:mcholepunch-server-netty:0.2.0")
 }
 ```
 
@@ -84,26 +84,36 @@ HolepunchConnection connection = HolepunchClient.connect(route, 763, handler, op
 1. **Connect**: The client resolves the target (applying RFC 2782 SRV priority and weight selection on port `25565`) and opens a TCP socket.
 2. **Handshake + Login Start**: The client sends a vanilla Handshake (`packet 0`, login intention `2`) with the caller-supplied protocol version, followed by a Login Start (`packet 0`) containing a username and a generated marker UUID.
 3. **Claim or Replay**: `NettyLoginClaimHandler` holds the Handshake frame (bounded by a 10s expiry timer) until Login Start arrives. If the UUID does not match or no application is registered, both frames are replayed downstream and the handler removes itself. If it matches, `NettyLoginNegotiator` strips the vanilla pipeline and takes over the channel.
-4. **Encryption Exchange**: The server sends an Encryption Request (`packet 1`, `shouldAuthenticate` matching the server's online-mode setting, `true` by default) with its RSA public key and a 4-byte challenge. The client generates a 16-byte AES secret, encrypts both secret and challenge with the server's RSA public key, replies with Encryption Response (`packet 1`), and both sides enable `AES/CFB8/NoPadding`.
+4. **Encryption Exchange**: The server sends an Encryption Request (`packet 1`, `shouldAuthenticate` matching the server's online-mode setting, `true` by default) with its RSA public key and a 4-byte challenge, the first 4 bytes of `SHA-256("mcholepunch:claim" || marker UUID)`. The client generates a 16-byte AES secret, encrypts both secret and challenge with the server's RSA public key, replies with Encryption Response (`packet 1`), and both sides enable `AES/CFB8/NoPadding`.
 5. **Takeover**: The server sends an encrypted Custom Query (`packet 4`, `mcholepunch:takeover`), swaps to the framed transport pipeline, and invokes `HolepunchChannelApplication.install(...)`. The client switches upon receiving the query and invokes `HolepunchHandler.onOpen(...)`.
 
-## Marker UUIDs and Custom Routing
+## Marker UUIDs and Markers
 
 `HolepunchMarker` encodes 122 payload bits into an RFC 4122 v4-shaped UUID:
 
-- 80-bit constant (default: first 10 bytes of `SHA-256("mcholepunch:marker-hash")`)
+- 80-bit `Marker` (default `Marker.DEFAULT`: first 10 bytes of `SHA-256("mcholepunch:marker-hash")`)
 - 8-bit protocol version (`1`)
 - 8-bit flags (`0`)
 - 26-bit random nonce
 
-The first 96 bits are XOR-masked with `SHA-256("mcholepunch:uuid-mask" || nonce)` so the constant never appears in plaintext on the wire. A random UUID has a `2^-96` chance of matching.
+The first 96 bits are XOR-masked with `SHA-256("mcholepunch:uuid-mask" || nonce)` so the marker never appears in plaintext on the wire. A random UUID has a `2^-96` chance of matching.
 
-To isolate your deployment from other `mcholepunch` users, pass the same 10-byte constant on both ends:
+To isolate your deployment from other `mcholepunch` users, use the same marker on both ends, for example `Marker.derive("myproject:holepunch")`:
 
-- Client: `HolepunchOptions.builder().markerConstant(tenBytes)`
-- Server: `NettyLoginClaimHandler.install(pipeline, serverKeyPair, tenBytes)`
+- Client: `HolepunchOptions.builder().marker(marker)`
+- Server: `NettyLoginClaimHandler.install(pipeline, serverKeyPair, marker, onlineMode)`
 
-The marker constant is a routing key, not a secret.
+A marker decides routing; it is not a secret.
+
+## Relaying Through a Proxy
+
+A proxy in front of several servers installs `NettyLoginRouter` on its raw client channels. For each marker login, `Routes.route(login)` returns the server to relay to and the marker that server claims, or empty to pass the connection to the proxy untouched. The router:
+
+1. Re-seals the profile id under the target's marker, keeping its nonce, and replaces the username with `mcholepunch-relay`. Vanilla reads names of at most 16 characters, so a server that does not claim the login fails to decode it and never logs a player in.
+2. Sends only the Handshake and Login Start, then waits for the server's Encryption Request. The server must answer with the claim challenge for the re-sealed id; any other answer closes both ends and calls `Routes.failed`.
+3. Splices both sockets once the claim is proven.
+
+Clients pick a target by sealing their login under a marker the proxy maps to a server.
 
 ## Encrypted Transport vs. Raw Handoff
 

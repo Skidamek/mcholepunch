@@ -67,17 +67,24 @@ public final class LoginCodec {
 	 */
 	public static boolean isLoginIntention(ByteBuffer frame) {
 		try {
-			if (VarInts.read(frame) != HANDSHAKE_PACKET_ID) return false;
-			VarInts.read(frame);
-			int hostnameLength = VarInts.read(frame);
-			if (hostnameLength < 0 || hostnameLength > MAX_HOSTNAME_BYTES || hostnameLength > frame.remaining()) return false;
-			frame.position(frame.position() + hostnameLength);
-			if (frame.remaining() < 2) return false;
-			frame.position(frame.position() + 2);
-			return VarInts.read(frame) == LOGIN_INTENTION && !frame.hasRemaining();
+			return readHandshake(frame).intention() == LOGIN_INTENTION;
 		} catch (Exception exception) {
 			return false;
 		}
+	}
+
+	public static Handshake readHandshake(ByteBuffer frame) throws IOException {
+		if (VarInts.read(frame) != HANDSHAKE_PACKET_ID) throw new IOException("expected Handshake");
+		int protocolVersion = VarInts.read(frame);
+		int hostnameLength = VarInts.read(frame);
+		if (hostnameLength < 0 || hostnameLength > MAX_HOSTNAME_BYTES || hostnameLength > frame.remaining()) throw new IOException("invalid handshake host");
+		frame.position(frame.position() - VarInts.encodedLength(hostnameLength));
+		String host = readString(frame);
+		if (frame.remaining() < 2) throw new IOException("missing handshake port");
+		int port = frame.getShort() & 0xffff;
+		int intention = VarInts.read(frame);
+		if (frame.hasRemaining()) throw new IOException("trailing bytes in Handshake");
+		return new Handshake(protocolVersion, host, port, intention);
 	}
 
 	public static EncryptionRequest readEncryptionRequest(ByteBuffer frame) throws IOException {
@@ -225,6 +232,12 @@ public final class LoginCodec {
 			throw new IOException("invalid boolean");
 		}
 		return value != 0;
+	}
+
+	public record Handshake(int protocolVersion, String host, int port, int intention) {
+		public boolean login() {
+			return intention == LOGIN_INTENTION;
+		}
 	}
 
 	public record LoginStart(String username, UUID profileId) {}

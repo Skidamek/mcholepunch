@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.net.SocketAddress;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -45,20 +46,37 @@ import pl.skidam.mcholepunch.internal.protocol.VarInts;
  * which vanilla cannot decode, so a target that does not claim it never logs a player in. The
  * client's bytes past the Login Start only reach the target after it answers with the
  * {@link HolepunchMarker#claimProof claim proof}; any other answer closes both ends.
+ *
+ * <p>
+ * A connection gets {@link NettyLoginNegotiator#DEFAULT_RESPONSE_TIMEOUT} to show what it is. Once
+ * it is routed, the target gets {@link #CLAIM_TIMEOUT} to accept the connection and claim the login,
+ * and a target that does neither is reported through {@link Routes#failed}.
  */
 public final class NettyLoginRouter extends ChannelInboundHandlerAdapter {
 	public static final String HANDLER_NAME = "mcholepunch-login-router";
 	/** One character over vanilla's 16-character name limit. */
 	public static final String RELAY_USERNAME = "mcholepunch-relay";
+	/** How long a routed target has to accept the connection and claim the login. */
+	public static final Duration CLAIM_TIMEOUT = Duration.ofSeconds(10);
 
 	private final Routes routes;
+	private final Duration undecidedTimeout;
+	private final Duration claimTimeout;
 	private ByteBuf pending;
 	private ScheduledFuture<?> fuse;
 	private Channel server;
 	private boolean routing;
+	/** Set once a routed login is spliced, reported as failed, or abandoned by its client. */
+	private boolean settled;
 
 	public NettyLoginRouter(Routes routes) {
+		this(routes, NettyLoginNegotiator.DEFAULT_RESPONSE_TIMEOUT, CLAIM_TIMEOUT);
+	}
+
+	NettyLoginRouter(Routes routes, Duration undecidedTimeout, Duration claimTimeout) {
 		this.routes = Objects.requireNonNull(routes, "routes");
+		this.undecidedTimeout = Objects.requireNonNull(undecidedTimeout, "undecidedTimeout");
+		this.claimTimeout = Objects.requireNonNull(claimTimeout, "claimTimeout");
 	}
 
 	public interface Routes {
@@ -68,7 +86,7 @@ public final class NettyLoginRouter extends ChannelInboundHandlerAdapter {
 		/** Called once both ends are spliced, before any relayed byte moves. */
 		default void relaying(Channel client, Channel server) {}
 
-		/** A routed login that never reached a claim: the target was down, closed, or not a holepunch server. */
+		/** A routed login that never reached a claim: the target was down, silent, closed, or not a holepunch server. */
 		default void failed(Login login, Target target, String reason) {}
 	}
 
@@ -87,7 +105,7 @@ public final class NettyLoginRouter extends ChannelInboundHandlerAdapter {
 		pending = ctx.alloc().buffer();
 		fuse = ctx.executor().schedule(() -> {
 			ctx.close();
-		}, NettyLoginNegotiator.DEFAULT_RESPONSE_TIMEOUT.toNanos(), TimeUnit.NANOSECONDS);
+		}, undecidedTimeout.toNanos(), TimeUnit.NANOSECONDS);
 	}
 
 	@Override
@@ -129,11 +147,15 @@ public final class NettyLoginRouter extends ChannelInboundHandlerAdapter {
 			return;
 		}
 		routing = true;
+		// The undecided fuse would close a routed client without a report; the claim deadline replaces it.
+		cancelFuse();
 		connect(ctx, peek, login, target.get());
 	}
 
 	@Override
 	public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+		// The client left; whatever the target does now is not its failure.
+		settled = true;
 		if (server != null) server.close();
 		super.channelInactive(ctx);
 	}
@@ -168,6 +190,8 @@ public final class NettyLoginRouter extends ChannelInboundHandlerAdapter {
 			return;
 		}
 		pending.readerIndex(peek.end());
+		// Bounds the connect too: closing a channel that is still connecting fails its connect.
+		fuse = ctx.executor().schedule(() -> fail(ctx, login, target, "did not claim the login within " + claimTimeout.toMillis() + " ms"), claimTimeout.toNanos(), TimeUnit.NANOSECONDS);
 		ClaimWatcher watcher = new ClaimWatcher(ctx, login, target, HolepunchMarker.claimProof(resealed));
 		ChannelFuture connecting = new Bootstrap().group(client.eventLoop()).channelFactory(new ReflectiveChannelFactory<Channel>(client.getClass())).option(ChannelOption.TCP_NODELAY, true).handler(watcher)
 				.connect(target.address());
@@ -175,8 +199,7 @@ public final class NettyLoginRouter extends ChannelInboundHandlerAdapter {
 		connecting.addListener((ChannelFutureListener) future -> {
 			if (!future.isSuccess()) {
 				opening.release();
-				routes.failed(login, target, "unable to connect: " + future.cause());
-				client.close();
+				fail(ctx, login, target, "unable to connect: " + future.cause());
 				return;
 			}
 			if (!client.isActive()) {
@@ -191,6 +214,7 @@ public final class NettyLoginRouter extends ChannelInboundHandlerAdapter {
 	private void splice(ChannelHandlerContext ctx, ChannelHandlerContext serverCtx, ByteBuf serverBytes) {
 		Channel client = ctx.channel();
 		Channel target = serverCtx.channel();
+		settled = true;
 		cancelFuse();
 		ByteBuf clientBytes = pending;
 		pending = null;
@@ -204,6 +228,16 @@ public final class NettyLoginRouter extends ChannelInboundHandlerAdapter {
 			clientBytes.release();
 		}
 		client.config().setAutoRead(true);
+	}
+
+	/** Reports a routed login once and closes both ends. */
+	private void fail(ChannelHandlerContext ctx, Login login, Target target, String reason) {
+		if (settled) return;
+		settled = true;
+		cancelFuse();
+		routes.failed(login, target, reason);
+		if (server != null) server.close();
+		ctx.close();
 	}
 
 	private static void stripAfter(ChannelHandlerContext ctx) {
@@ -309,10 +343,8 @@ public final class NettyLoginRouter extends ChannelInboundHandlerAdapter {
 		}
 
 		private void reject(ChannelHandlerContext ctx, String reason) {
-			if (!clientCtx.channel().isActive() && !ctx.channel().isActive()) return;
-			routes.failed(login, target, reason);
+			fail(clientCtx, login, target, reason);
 			ctx.close();
-			clientCtx.close();
 		}
 	}
 

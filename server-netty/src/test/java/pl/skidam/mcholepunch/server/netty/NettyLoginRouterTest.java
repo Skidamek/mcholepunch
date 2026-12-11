@@ -13,6 +13,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -128,6 +129,20 @@ class NettyLoginRouterTest {
 	}
 
 	@Test
+	void reportsATargetThatNeverAnswers() throws Exception {
+		LinkedBlockingQueue<Boolean> silentAccepted = new LinkedBlockingQueue<>();
+		Channel silent = listen(channel -> silentAccepted.add(true));
+		// The undecided fuse is shorter than the claim deadline, so it must not be what ends the login.
+		Channel proxy = proxy(login -> Optional.of(new NettyLoginRouter.Target(silent.localAddress(), BACKEND)), Duration.ofMillis(200), Duration.ofMillis(1500));
+
+		assertThrows(ExecutionException.class, () -> connect(proxy, PROXY).get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+		assertTrue(silentAccepted.poll(TIMEOUT_SECONDS, TimeUnit.SECONDS), "the target accepted the relay");
+		String reason = failures.poll(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+		assertTrue(reason != null && reason.contains("did not claim the login within 1500 ms"), String.valueOf(reason));
+		assertTrue(failures.isEmpty(), "a failed login is reported once");
+	}
+
+	@Test
 	void replaysEverythingElseUntouched() throws Exception {
 		Channel proxy = proxy(login -> Optional.empty());
 		byte[] status = {7, 0, 0, 1, 'a', 0, 1, 1, 1, 0};
@@ -150,6 +165,10 @@ class NettyLoginRouterTest {
 	}
 
 	private Channel proxy(Function<NettyLoginRouter.Login, Optional<NettyLoginRouter.Target>> routing) throws InterruptedException {
+		return proxy(routing, NettyLoginNegotiator.DEFAULT_RESPONSE_TIMEOUT, NettyLoginRouter.CLAIM_TIMEOUT);
+	}
+
+	private Channel proxy(Function<NettyLoginRouter.Login, Optional<NettyLoginRouter.Target>> routing, Duration undecided, Duration claim) throws InterruptedException {
 		NettyLoginRouter.Routes routes = new NettyLoginRouter.Routes() {
 			@Override
 			public Optional<NettyLoginRouter.Target> route(NettyLoginRouter.Login login) {
@@ -162,7 +181,7 @@ class NettyLoginRouterTest {
 			}
 		};
 		return listen(channel -> {
-			channel.pipeline().addLast(NettyLoginRouter.HANDLER_NAME, new NettyLoginRouter(routes));
+			channel.pipeline().addLast(NettyLoginRouter.HANDLER_NAME, new NettyLoginRouter(routes, undecided, claim));
 			channel.pipeline().addLast(new ChannelInboundHandlerAdapter() {
 				@Override
 				public void channelRead(ChannelHandlerContext ctx, Object msg) {
